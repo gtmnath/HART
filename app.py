@@ -4,7 +4,9 @@
 """
 HART — Heat Assessment & Response Tool
 # Proprietary Evaluation License
-# Base: July 23 2026 | Revision: August 21 2026
+# Original base: July 23 2026 | Historical revision: August 21 2026
+# Current release: v1.10.3 | November 28 2026
+# Based on TEST18; computational equations and risk thresholds unchanged.
 Copyright (c) 2025–2026
 Dr. Gummanur T. Manjunath, MD
 All Rights Reserved
@@ -16,9 +18,10 @@ import pandas as pd
 import requests
 import streamlit as st
 import textwrap
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
-APP_VERSION = "v1.10.3-test.13 – Field HSP/WBGT Help + UI Cleanup"
+APP_VERSION = "v1.10.3-rc.1 – November 28 2026"
 
 st.set_page_config(
     page_title="H.A.R.T - HEAT ASSESSMENT & RESPONSE TOOL",
@@ -665,6 +668,26 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
     border-radius:10px; padding:.68rem .80rem; margin:.35rem 0 .65rem 0;
     color:#4a3513 !important; font-weight:700 !important; line-height:1.42 !important;
 }
+
+/* TEST16: scoped safety text overrides the earlier global dark-ink rules. */
+[data-testid="stMarkdownContainer"] .hart-critical,
+[data-testid="stMarkdownContainer"] .hart-critical * {
+ color:#a61b1b !important; font-size:1rem !important; font-weight:700 !important;
+ line-height:1.55 !important; opacity:1 !important; white-space:normal !important;
+ overflow-wrap:anywhere !important;
+}
+.hart-critical {display:block; background:#fff5f5; border-left:4px solid #b91c1c;
+ padding:.65rem .8rem; margin:.25rem 0 .5rem; border-radius:6px; box-sizing:border-box;}
+[data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li,
+[data-testid="stCaptionContainer"] {line-height:1.5 !important; overflow-wrap:anywhere; white-space:normal;}
+[data-testid="stVerticalBlock"] {gap:.65rem !important;}
+[data-testid="stMarkdownContainer"] {min-width:0; overflow-wrap:anywhere;}
+.hart-action-panel, .kpi-card, .quick-card, .ecce-detail-box {min-width:0; overflow-wrap:anywhere; line-height:1.5 !important;}
+.hart-action-heading {white-space:normal; max-width:100%; box-sizing:border-box;}
+.sticky-actions {position:static !important; z-index:auto !important; overflow:visible !important;}
+.current-pill {white-space:normal !important; overflow-wrap:anywhere;}
+@media(max-width:700px){.kpi-grid {grid-template-columns:minmax(0,1fr) !important;}}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -740,7 +763,7 @@ def hart_validate_value(key: str, value: float):
     except Exception:
         return False, "error", f"{spec['label']} must be a number."
     unit = spec["unit"]
-    if v < spec["hard_min"] or v > spec["hard_max"]:
+    if not math.isfinite(v) or v < spec["hard_min"] - 1e-8 or v > spec["hard_max"] + 1e-8:
         return (False, "error", f"{spec['label']} = {v:g} {unit} is outside the allowed range ({spec['hard_min']:g}–{spec['hard_max']:g} {unit}). Please check the entry.")
     if v < spec["warn_min"] or v > spec["warn_max"]:
         return (True, "warning", f"{spec['label']} = {v:g} {unit} is unusual for routine field use. Please make sure the value and units are correct before proceeding.")
@@ -851,6 +874,19 @@ def hart_add_context_validation_warnings(db_c, rh_pct, gt_c, ws_ms, p_kpa, weath
             seen.add(w)
     return out
 
+def hart_critical(message):
+    from html import escape
+    st.markdown('<div class="hart-critical" style="color:#a61b1b !important;">' + escape(str(message)) + '</div>', unsafe_allow_html=True)
+
+def hart_hsp_precaution(hsp, wbgt_risk):
+    """Communication only; never changes a calculation or risk band."""
+    if str(wbgt_risk).upper() == "WITHDRAWAL":
+        return "WBGT requires withdrawal. This HSP value does not indicate that continued exposure is safe."
+    if hsp is not None and hsp >= 0.75:
+        return "Cooling margin warrants increased attention. Review exposure conditions and strengthen heat-stress controls as appropriate. Never relax WBGT-based protective measures."
+    return ""
+
+
 def hart_show_validation_messages(errors, warnings):
     # Deduplicate after combining range-based and context-based warnings.
     errors = list(dict.fromkeys(errors or []))
@@ -861,7 +897,7 @@ def hart_show_validation_messages(errors, warnings):
             st.write(f"• {e}")
         st.stop()
     for w in warnings:
-        st.warning(w)
+        hart_critical(w)
 
 def _hart_risk_severity(risk):
     risk = str(risk or "").upper()
@@ -1064,7 +1100,15 @@ def hart_supervisory_advice(final_risk, hsp=None, ppe_c=0.0, encl_c=0.0, rad_c=0
         )
 
     if not controls:
-        controls.append("<b>Exposure-specific controls:</b> No additional PPE, enclosure, radiant/solar, or other site constraint was selected. Maintain routine site heat controls and verify that the entered environmental values represent the worker's actual microenvironment.")
+        if "WITHDRAWAL" in risk or "EXTREME" in risk:
+            control_note = "Suspend routine exposure and verify worker-level conditions before any authorized restart."
+        elif "HIGH" in risk:
+            control_note = "Strengthen heat controls and reduce exposure; verify worker-level conditions."
+        elif "CAUTION" in risk or "MODERATE" in risk:
+            control_note = "Increase preventive controls and verify worker-level conditions."
+        else:
+            control_note = "Maintain routine site heat controls and verify worker-level conditions."
+        controls.append("<b>Exposure-specific controls:</b> No additional PPE, enclosure, radiant/solar, or other site constraint was selected. " + control_note)
 
     return {
         "action": action,
@@ -1708,8 +1752,8 @@ if ss.get("simple_screen", "welcome") == "welcome":
       <div style="font-size:.76rem;font-weight:900;letter-spacing:.08em;text-transform:uppercase;color:#b45309;margin-bottom:.20rem;">Field Heat Decision Support</div>
       <div style="font-size:1.75rem;font-weight:900;color:#0b5a8f;">HART</div>
       <div style="font-size:1.05rem;font-weight:800;color:#123f63;margin-top:.1rem;">Heat Assessment &amp; Response Tool</div>
-      <div style="font-size:1rem;color:#334155;margin-top:.8rem;line-height:1.45;">
-        Enter workplace thermal conditions and any additional exposure constraints to obtain immediate heat-risk management guidance and actions to reduce heat exposure.
+      <div class="hart-critical" style="font-size:1rem;color:#a61b1b !important;font-weight:700;margin-top:.8rem;line-height:1.45;">
+        Enter workplace thermal conditions and any additional exposure factors and constraints to obtain immediate heat-risk management guidance and actions to reduce heat exposure.
       </div>
       <div style="font-size:.82rem;color:#64748b;margin-top:.8rem;">
         Decision support only. Follow site HSE policy, IH/OH judgement and medical protocols.
@@ -1883,16 +1927,7 @@ with st.container(border=True, key="hart_screen2_shell"):
     ss["units"] = _new_units
     ss["_last_display_units"] = _new_units
 
-    st.markdown(
-        "<div style='background:#fff7d6;border-left:6px solid #f59e0b;border-radius:10px;"
-        "padding:0.72rem 0.90rem;color:#7c2d12;font-weight:800;line-height:1.48;"
-        "margin:0.25rem 0 0.40rem 0;'>"
-        "Enter measured worksite values in the <b>Environmental Inputs</b> fields to replace the defaults. "
-        "Otherwise, retrieve local weather through <b>Location / Weather</b>. "
-        "<b>Local site-measured data, when available, is preferred because it more closely represents the worker's actual microenvironment.</b>"
-        "</div>",
-        unsafe_allow_html=True
-    )
+    hart_critical("Replace the default environmental inputs shown below with representative worksite measurements, or retrieve local weather through Location / Weather.")
 
 # -------------------------
 # Reset Assessment (main page, confirmed)
@@ -1908,7 +1943,7 @@ if ss.get("confirm_reset", False):
         if st.button("✅ Yes, Reset Now"):
             keys_to_clear = [
                 # Location / weather
-                "city_query","place_name","lat","lon","weather_fetched","weather_provider",
+                "city_query","place_name","lat","lon","weather_fetched","weather_provider","weather_meta","weather_values","gt_source","last_compute_ts",
                 # Environmental inputs
                 "db_c","rh_pct","ws_ms","p_kpa","gt_c","twb_c","wb_c",
                 "env_db_c_input","env_db_f_input","env_rh_pct_input","env_ws_ms_input","env_ws_mph_input","env_p_kpa_input","env_p_inhg_input","env_gt_c_input","env_gt_f_input","_last_display_units",
@@ -2036,7 +2071,7 @@ with st.expander("📍 Location / Weather", expanded=False):
             else:
                 ss["geo_results"] = results
                 ss["geo_query_sig"] = place_query.lower().strip()
-        if ss.get("geo_results"):
+        if ss.get("geo_results") and ss.get("geo_query_sig") == place_query.lower().strip():
             results = ss["geo_results"]
             labels = [f"{r.get('name','')}, {r.get('admin1','')}, {r.get('country_code','')}" for r in results]
             choice = st.selectbox("Select the exact location", options=labels, key=f"place_pick_{ss.get('geo_query_sig','x')}")
@@ -2063,7 +2098,6 @@ with st.expander("📍 Location / Weather", expanded=False):
         if ss.get("lat") is not None and ss.get("lon") is not None:
             st.caption(f"Current coordinates: {float(ss['lat']):.4f}, {float(ss['lon']):.4f}. Useful for offshore platforms, rigs, remote worksites and locations without a convenient place name.")
 
-    st.markdown("<div class='hart-micro-card'><b>Weather data describe the location; exposure assessment must describe the worker's actual microenvironment.</b><br>Retrieved weather may differ from conditions inside a vehicle or enclosure, near hot equipment, in direct sun, or where local air movement is restricted.</div>", unsafe_allow_html=True)
 
 
 # ======================================================================
@@ -2101,17 +2135,27 @@ if fetch_btn:
                 f"latitude={lat}&longitude={lon}"
                 "&current=temperature_2m,relative_humidity_2m,wind_speed_10m"
                 "&wind_speed_unit=ms"
-                "&pressure_unit=hpa"
+                "&pressure_unit=hpa&timezone=auto"
             )
-            data = requests.get(url, timeout=8).json()
-            current = data.get("current", {})
+            response = requests.get(url, timeout=8)
+            response.raise_for_status()
+            data = response.json()
+            current = data["current"]
+            temp_c = float(current["temperature_2m"])
+            rh_pct = float(current["relative_humidity_2m"])
+            ws_ms = float(current["wind_speed_10m"])
+            errors, _ = hart_validate_all_inputs(temp_c, rh_pct, temp_c + 3, ws_ms, 101.3)
+            if errors:
+                raise ValueError("Invalid weather values")
+            if not current.get("time"):
+                raise ValueError("Missing weather timestamp")
         except Exception:
-            current = {}
+            st.error("Weather retrieval failed or returned incomplete/invalid data. No inputs were replaced. Retry or enter verified worksite readings manually.")
+            st.stop()
 
-        # Extract values (temperature °C; wind forced to m/s via wind_speed_unit=ms)
-        temp_c = float(current.get("temperature_2m", ss.get("db_c", 30.0)))
-        rh_pct = float(current.get("relative_humidity_2m", ss.get("rh_pct", 50.0)))
-        ws_ms  = float(current.get("wind_speed_10m", ss.get("ws_ms", 1.0)))
+        ss["weather_meta"] = {"time": current["time"], "zone": data.get("timezone", "Unknown"), "offset": data.get("utc_offset_seconds"), "location": ss.get("place_label", "Selected coordinates"), "lat": lat, "lon": lon, "retrieved": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        ss["weather_values"] = {"db_c": temp_c, "rh_pct": rh_pct, "ws_ms": ws_ms, "gt_c": temp_c + 3, "p_kpa": 101.3}
+        ss["gt_source"] = "Estimated / default (not measured)"
 
         # Pressure not provided reliably → use standard
         p_kpa  = 101.3
@@ -2143,17 +2187,18 @@ if fetch_btn:
         ss["weather_provider"] = "Open-Meteo"
 
         st.success(
-            f"Weather loaded from Open-Meteo ({datetime.utcnow().strftime('%H:%M UTC')})"
+            f"Weather loaded from Open-Meteo ({datetime.now(timezone.utc).strftime('%H:%M UTC')})"
         )
 
 if ss.get("weather_fetched", False):
-    st.markdown(
-        "<div class='hart-weather-note'><b>Check the conditions around the worker.</b><br>"
-        "Weather data may not exactly match the place where the worker is actually working.<br>"
-        "<b>Wind / air movement:</b> If you have a measured air speed at the work area, enter it instead.<br>"
-        "<b>Globe temperature:</b> If you have a measured globe temperature, enter it instead—especially in direct sun or near hot equipment.</div>",
-        unsafe_allow_html=True,
-    )
+    meta = ss.get("weather_meta", {})
+    if meta:
+        offset = meta.get("offset")
+        offset_text = f"UTC{offset/3600:+g} h" if offset is not None else "UTC offset unavailable"
+        st.caption(f"Open-Meteo modeled current weather (not an on-site observation) | {meta['location']} | Valid time: {meta['time']} ({meta['zone']}, {offset_text}) | Retrieved: {meta['retrieved']}")
+        if (ss.get("lat"), ss.get("lon")) != (meta['lat'], meta['lon']):
+            st.error("Selected location differs from the retrieved weather location. Retrieve weather again or reset and enter worksite readings.")
+            st.stop()
     with st.expander("Why might retrieved weather differ from the worker's conditions?", expanded=False):
         st.caption(
             "Retrieved wind is Open-Meteo 10-m outdoor weather wind and may differ from worker-area air movement, "
@@ -2180,6 +2225,7 @@ ss_default("env_p_inhg_input", float(kpa_to_inhg(hart_clamp_value("p_kpa", ss.ge
 ss_default("env_gt_c_input", float(hart_clamp_value("gt_c", ss.get("gt_c", ss.get("db_c", 32.0) + 3.0))))
 ss_default("env_gt_f_input", float(c_to_f(hart_clamp_value("gt_c", ss.get("gt_c", ss.get("db_c", 32.0) + 3.0)))))
 
+hart_critical("Retrieved weather may not represent worker-level exposure, especially in enclosures, direct sunlight or near hot equipment. Heavy work gear and restrictive protective clothing may further impair body heat dissipation. Replace retrieved wind and globe temperature with representative worksite measurements where available. HART does not calculate conventional Heat Index from DB and RH.")
 col1, col2, col3, col4, col5 = st.columns(5)
 
 # --- Dry bulb ---
@@ -2230,6 +2276,14 @@ with col5:
         ss["gt_c"] = float(f_to_c(ss["env_gt_f_input"]))
         ss["env_gt_c_input"] = float(ss["gt_c"])
 
+st.radio("Globe temperature source", ["Estimated / default (not measured)", "User-entered estimate (not measured)", "Measured at worksite"], key="gt_source", horizontal=False)
+if ss["gt_source"] == "Estimated / default (not measured)":
+    hart_critical("Default globe temperature is initially DB + 3°C: an assumption, not a radiation model or measurement. Verify the displayed value; it may underestimate radiant heat.")
+elif ss["gt_source"] == "User-entered estimate (not measured)":
+    hart_critical("User-entered globe temperature is unverified. Replace with a representative measurement where possible, especially near radiant heat.")
+if ss.get("weather_values"):
+    changed = [k for k,v in ss["weather_values"].items() if abs(float(ss[k])-v)>0.001]
+    st.caption("Weather inputs edited since retrieval: " + (", ".join(changed) if changed else "None") + ". Pressure initially defaults to 101.3 kPa; globe temperature is initially estimated.")
 # Validate environmental inputs before baseline/WBGT/HSP calculations.
 _val_errors, _val_warnings = hart_validate_all_inputs(
     ss.get("db_c"), ss.get("rh_pct"), ss.get("gt_c"), ss.get("ws_ms"), ss.get("p_kpa"),
@@ -2239,6 +2293,9 @@ _val_warnings.extend(hart_add_context_validation_warnings(
     ss.get("db_c"), ss.get("rh_pct"), ss.get("gt_c"), ss.get("ws_ms"), ss.get("p_kpa"),
     weather_fetched=bool(ss.get("weather_fetched", False))
 ))
+if float(ss["rh_pct"]) >= 80 and float(ss["ws_ms"]) <= 0.3:
+    _val_warnings = [w for w in _val_warnings if not w.startswith(("Very low air movement entered", "Relative humidity is very high"))]
+    _val_warnings.append("High humidity combined with very low air movement: ECCE/HSP are under scientific review in this region. Do not use them to justify continued exposure or relax WBGT controls.")
 hart_show_validation_messages(_val_errors, _val_warnings)
 
 # -----------------------------
@@ -2596,6 +2653,8 @@ with st.expander("🧰 Nature of Work / Exposure", expanded=False):
 
 st.markdown("## Calculate Heat Status")
 st.caption("Review the environmental inputs and exposure constraints, then calculate.")
+hart_critical("HART estimates environmental heat stress and cooling capacity; it does not measure core temperature, heart rate, hydration or individual heat tolerance. Recent illness, medications, dehydration and lack of acclimatization may increase vulnerability. Symptoms override any reassuring modeled result.")
+st.caption("ECCE and HSP are developmental indicators; independent validation is pending. Follow applicable WBGT limits and site procedures.")
 
 if st.button("Calculate / Compute", type="primary", use_container_width=True):
 
@@ -2632,7 +2691,12 @@ if st.button("Calculate / Compute", type="primary", use_container_width=True):
         # CRITICAL: log-safe compute trigger (runs only on click)
         # ------------------------------------------------------------
         ss["compute_counter"] = ss.get("compute_counter", 0) + 1
-        ss["last_compute_ts"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_utc = datetime.now(timezone.utc)
+        ss["last_compute_ts"] = now_utc.isoformat(timespec="seconds")
+        try:
+            ss["assessment_local_ts"] = now_utc.astimezone(ZoneInfo(ss.get("weather_meta", {}).get("zone", "UTC"))).isoformat(timespec="seconds")
+        except Exception:
+            ss["assessment_local_ts"] = ss["last_compute_ts"]
 
         # ------------------------------------------------------------
         # Unit-aware formatting (match the snapshot cards via ss["units"])
@@ -2944,6 +3008,35 @@ div[data-testid="stAlert"] span {
   .quick-card ul, .sa-card ul { padding-left: 1.20rem !important; }
   .quick-card li, .sa-card li { margin-bottom: 0.34rem !important; }
 }
+
+/* TEST16: scoped safety text overrides the earlier global dark-ink rules. */
+[data-testid="stMarkdownContainer"] .hart-critical,
+[data-testid="stMarkdownContainer"] .hart-critical * {
+ color:#a61b1b !important; font-size:1rem !important; font-weight:700 !important;
+ line-height:1.55 !important; opacity:1 !important; white-space:normal !important;
+ overflow-wrap:anywhere !important;
+}
+.hart-critical {display:block; background:#fff5f5; border-left:4px solid #b91c1c;
+ padding:.65rem .8rem; margin:.25rem 0 .5rem; border-radius:6px; box-sizing:border-box;}
+[data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li,
+[data-testid="stCaptionContainer"] {line-height:1.5 !important; overflow-wrap:anywhere; white-space:normal;}
+[data-testid="stVerticalBlock"] {gap:.65rem !important;}
+[data-testid="stMarkdownContainer"] {min-width:0; overflow-wrap:anywhere;}
+.hart-action-panel, .kpi-card, .quick-card, .ecce-detail-box {min-width:0; overflow-wrap:anywhere; line-height:1.5 !important;}
+.hart-action-heading {white-space:normal; max-width:100%; box-sizing:border-box;}
+.sticky-actions {position:static !important; z-index:auto !important; overflow:visible !important;}
+.current-pill {white-space:normal !important; overflow-wrap:anywhere;}
+@media(max-width:700px){.kpi-grid {grid-template-columns:minmax(0,1fr) !important;}}
+
+
+/* TEST17: semantic ECCE paragraph groups, overriding broad card ink rules. */
+[data-testid="stMarkdownContainer"] .ecce-detail-box p.ecce-topic,
+[data-testid="stMarkdownContainer"] .ecce-detail-box p.ecce-topic * {
+ color:var(--ecce-ink) !important; line-height:1.55 !important;
+}
+[data-testid="stMarkdownContainer"] .ecce-detail-box p.ecce-topic {
+ margin:0 0 .65rem 0 !important; white-space:normal !important; overflow-wrap:anywhere;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -2956,14 +3049,6 @@ st.markdown(
     "It does not replace supervisor judgment or site procedures."
     "</div>",
     unsafe_allow_html=True
-)
-st.markdown(
-    "<div style='background:#eef6ff; border-left:5px solid #2f73b7; border-radius:8px; "
-    "padding:0.62rem 0.82rem; color:#17324d; font-weight:650; margin:0.20rem 0 0.55rem 0;'>"
-    "Interpret the HART result in the context of the worker's actual exposure. Retrieved weather may not "
-    "represent conditions inside a vehicle or enclosure, near radiant heat, in direct sun, or within another local microenvironment."
-    "</div>",
-    unsafe_allow_html=True,
 )
 # -----------------------------
 # WBGT guideline banding (4-level)
@@ -3171,6 +3256,11 @@ if use_phys and (hsp is not None):
         final_risk = "CAUTION"
 
 ss["final_risk"] = final_risk
+hsp_precaution = hart_hsp_precaution(hsp, wbgt_risk)
+hsp_precaution_html = (
+    f'<div class="hart-critical">{hsp_precaution}</div>'
+    if hsp_precaution else '<!-- no additional HSP precaution -->'
+)
 # ------------------------------------------------------------
 # HART Decision Layer (compact supervisory guidance)
 # ------------------------------------------------------------
@@ -3197,6 +3287,7 @@ if ss.get("simple_screen") == "results" and not ss.get("show_detailed_analysis",
     r_icon, r_title, r_color, r_bg = risk_cfg.get(final_risk, ("⚪", final_risk, "#334155", "#f8fafc"))
     wbgt_simple = fmt_temp(float(wbgt_eff), ss.get("units", "metric"))
     hsp_simple = "—" if hsp is None else f"{float(hsp):.2f}"
+    ecce_simple = "Not available" if mwl_op is None else f"{mwl_op:.0f} W/m²"
 
     # Compact WBGT band reference belongs beside the WBGT result rather than in
     # the old sidebar. This is presentation-only; thresholds and risk logic are unchanged.
@@ -3218,6 +3309,8 @@ if ss.get("simple_screen") == "results" and not ss.get("show_detailed_analysis",
         f"</div>"
     )
     st.markdown("<div class='hart-screen-kicker'>Screen 3 · Action / Results</div>", unsafe_allow_html=True)
+    st.caption(f"Assessment time: {ss.get('assessment_local_ts', 'Not recorded')} (worksite zone when retrieved; otherwise UTC).")
+    hart_critical("WBGT is the primary protective assessment. HSP and ECCE are supplementary developmental estimates, not evidence of individual safety. Never relax WBGT-based controls because of these estimates.")
     hsp_adv_simple = hart_hsp_threshold_advisory(hsp)
     reconciliation = hart_hsp_reconciliation(hsp, ss.get("wbgt_policy_risk", final_risk), final_risk)
     exposure_rows, exposure_total = hart_exposure_summary()
@@ -3253,18 +3346,19 @@ if ss.get("simple_screen") == "results" and not ss.get("show_detailed_analysis",
           </div>
           <div style="background:white;padding:.75rem .25rem .15rem .25rem;">
             <div class="hart-action-heading blue">HEAT-STRESS SNAPSHOT</div>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:.75rem;">
-              <div style="border:2px solid {hsp_adv_simple['border']};border-left:7px solid {hsp_adv_simple['border']};border-radius:10px;padding:.70rem .80rem;background:{hsp_adv_simple['bg']};">
-                <div style="color:#64748b;font-size:.82rem;font-weight:800;">HSP — HEAT-STRAIN PROFILE</div>
-                <div style="font-size:1.58rem;font-weight:950;color:#0b5a8f;">{hsp_simple}</div>
-                <div style="font-size:.82rem;font-weight:900;color:#334155;margin-top:.10rem;">{hsp_adv_simple['level'].replace('HSP ', '')} &nbsp;·&nbsp; {hsp_adv_simple['band'].replace('HSP ', '')}</div>
-                <div style="font-size:.88rem;font-weight:700;color:#334155;line-height:1.34;margin-top:.25rem;">{hsp_adv_simple['message']}</div>
-                <div style="font-size:.72rem;font-weight:750;color:#64748b;line-height:1.30;margin-top:.30rem;">HSP levels are decision-support bands for cooling reserve — not risk-indicator categories.</div>
-              </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:.75rem;">
               <div style="border:2px solid #607b94;border-left:7px solid {band_color};border-radius:10px;padding:.70rem .80rem;background:#f8fbfe;">
                 <div style="color:#64748b;font-size:.82rem;font-weight:800;">ADJUSTED (EFFECTIVE) WBGT</div>
                 <div style="font-size:1.58rem;font-weight:950;color:#0b5a8f;">{wbgt_simple}</div>
                 {wbgt_band_reference_html}
+              </div>
+              <div style="border:2px solid #607b94;border-radius:10px;padding:.70rem .80rem;background:#f8fafc;">
+                <div style="color:#64748b;font-size:.82rem;font-weight:800;">HSP — SUPPLEMENTARY / DEVELOPMENTAL</div>
+                <div style="font-size:1.58rem;font-weight:950;color:#0b5a8f;">{hsp_simple}</div>
+                <div style="font-size:.82rem;font-weight:900;color:#334155;margin-top:.10rem;">{hsp_adv_simple['level'].replace('HSP ', '')} &nbsp;·&nbsp; {hsp_adv_simple['band'].replace('HSP ', '')}</div>
+                <div style="font-size:.88rem;font-weight:700;color:#334155;line-height:1.34;margin-top:.25rem;">{hsp_adv_simple['message']}</div>
+                {hsp_precaution_html}
+                <div style="font-size:.95rem;font-weight:750;color:#334155;margin-top:.4rem;">Operational ECCE: {ecce_simple}</div>
               </div>
             </div>
             {sun_context_html}
@@ -3318,7 +3412,7 @@ HART is decision support. Follow site-specific HSE policy, work-rest procedures,
 with st.expander("🧭 How to interpret WBGT and HSP together / Detailed Guidance", expanded=False):
     detail_reconciliation = hart_hsp_reconciliation(
         ss.get("hsp", None),
-        ss.get("wbgt_risk_before_hsp", ss.get("final_risk", "")),
+        ss.get("wbgt_policy_risk", ss.get("final_risk", "")),
         ss.get("final_risk", ""),
     )
     st.markdown(f"""
@@ -3326,11 +3420,6 @@ with st.expander("🧭 How to interpret WBGT and HSP together / Detailed Guidanc
       <div class="sa-title">WBGT–HSP interpretation</div>
       <div style="margin-top:.25rem;"><b>Primary driver:</b> {detail_reconciliation['driver']}</div>
       <div style="margin-top:.25rem;">{detail_reconciliation['message']}</div>
-      <hr style="margin:.55rem 0 !important;">
-      <div><b>Immediate action:</b> {advice['action']}</div>
-      <div style="margin-top:.40rem;"><b>Target the exposure drivers:</b><br>{advice['controls_html']}</div>
-      <div style="margin-top:.40rem;"><b>Monitoring:</b> {advice['monitoring']}</div>
-      <div style="margin-top:.40rem;"><b>Reassessment / restart:</b> {advice['reassessment']}</div>
       <div style="margin-top:.55rem; font-size:0.88rem; color:#b91c1c;">
         <b>Emergency trigger:</b> {advice['emergency']}
       </div>
@@ -3359,7 +3448,8 @@ wbgt_policy_display_map = {
 wbgt_policy_display = wbgt_policy_display_map.get(wbgt_policy_band, wbgt_policy_band)
 
 hsp_value_disp = f"{hsp:.2f}" if hsp is not None else "—"
-hsp_sub = f"{h_icon} {h_band}" if hsp is not None else "Baseline WBGT not available (HSP not computed)"
+hsp_detail_advisory = hart_hsp_threshold_advisory(hsp)
+hsp_sub = f"{hsp_detail_advisory['level']} — {hsp_detail_advisory['message']}" if hsp is not None else "Baseline WBGT not available (HSP not computed)"
 hsp_foot = f"Estimated operational cooling capacity (ECCE): {mwl_op:.0f} W/m²; cooling capacity used in HSP: {ss.get('hsp_capacity', mwl_op):.0f} W/m²; selected task heat load: {float(ss.get('metabolic_w',350.0)):.0f} W; workload adjustment factor: {float(ss.get('hsp_met_multiplier', 1.0)):.2f}" if mwl_op is not None else "Provide baseline WBGT to enable HSP."
 mwl_loss = (float(mwl_env) - float(mwl_op)) if (mwl_env is not None and mwl_op is not None) else None
 
@@ -3381,16 +3471,6 @@ def display_risk_label(risk_key: str) -> str:
 
 risk_icon = risk_icon_map.get(final_risk, "⚪")
 current_label = f"Current: {risk_icon} {display_risk_label(final_risk)} • {wbgt_disp}"
-
-st.markdown(
-    f'<div class="sticky-actions"><div class="sticky-row">'
-    f'<div class="current-pill">{current_label}</div>'
-    f'<div class="fake-btn">Observe / Care</div>'
-    f'<div class="fake-btn">Prevent</div>'
-    f'<div class="fake-btn">Manage</div>'
-    f'</div></div>',
-    unsafe_allow_html=True
-)
 
 # -----------------------------
 # Shared display labels (used by actions + summary + snapshot)
@@ -3434,15 +3514,8 @@ elif _label.startswith("HIGH"):
     decision_message = "Reduce heat exposure. Apply site-approved work–rest controls. Provide cooling opportunities and maintain close worker monitoring."
 else:
     decision_title = "⛔ EXTREME HEAT RISK — STOP EXPOSURE TO HEAT"
-    decision_message = "Avoid routine work. Only essential tasks should proceed under site policy, with strict heat controls and continuous monitoring."
-st.markdown(
-    "<div style='color:#3a3a3a; font-weight:600; margin-top:0.30rem;'>"
-    "This is not an automatic stop-work rule. Only essential work should proceed under strict controls and supervision when this level is reached."
-    "</div>",
-    unsafe_allow_html=True
-)
-st.markdown("<div class='hart-action-heading teal'>WHAT THE SUPERVISOR SHOULD DO</div>", unsafe_allow_html=True)
-st.markdown("### 🎛 Supervisor Decision Banner")
+    decision_message = "Stop routine heat exposure. Any exceptional essential task may proceed only if explicitly permitted by site policy and applicable requirements, with strict heat controls and continuous monitoring."
+st.markdown("<div class='hart-action-heading teal'>ACTION / SUPERVISOR BANNER</div>", unsafe_allow_html=True)
 if _label.startswith("LOW"):
     st.success(f"**{decision_title}**\n\n{decision_message}\n\nAdjusted WBGT: {wbgt_disp} | HSP: {hsp_value_disp}")
 elif _label.startswith("CAUTION"):
@@ -3453,7 +3526,10 @@ else:
 # -----------------------------
 # HSP graduated threshold advisory (current band only)
 # -----------------------------
-render_hsp_threshold_advisory(hsp if hsp is not None else ss.get("hsp", None))
+if hsp_precaution:
+    hart_critical(hsp_precaution)
+else:
+    hart_critical("Never relax WBGT-based controls on the basis of HSP or ECCE. These supplementary estimates do not establish individual safety.")
 
 # -----------------------------
 # Supervisor actions FIRST (field-friendly ordering)
@@ -3559,7 +3635,7 @@ else:  # WITHDRAWAL
         "Seek medical review if symptoms develop, recovery is delayed, or complaints continue",
     ]
     workrest_lines = [
-        "Restrict activity to absolutely essential work only",
+        "Suspend routine exposure; exceptional essential tasks only if explicitly permitted by site policy and applicable requirements",
         "Avoid routine, non-urgent, or deferrable tasks",
         "Any unavoidable exposure should follow site policy, with the shortest practical exposure and protected recovery in a cool zone between exposure periods",
         "Maintain strong self-pacing and close supervision throughout",
@@ -3591,7 +3667,7 @@ with c2:
 # -----------------------------
 # Supervisor quick card (exportable summary)
 # -----------------------------
-st.markdown("### 📋 Supervisor Snapshot — Field Use")
+
 
 supervisor_guidance_lines = []
 for section, lines in [
@@ -3614,11 +3690,11 @@ status_label_map = {
 }
 
 decision_label_map = {
-    "LOW": "SAFE FOR ROUTINE WORK",
+    "LOW": "ROUTINE OPERATIONS WITH STANDARD PRECAUTIONS",
     "CAUTION": "MONITOR CONDITIONS",
     "MODERATE": "CONTROL REQUIRED",
     "HIGH STRAIN": "TIGHT CONTROL ZONE",
-    "WITHDRAWAL": "ESSENTIAL WORK ONLY",
+    "WITHDRAWAL": "STOP / SUSPEND EXPOSURE",
 }
 
 status_label = status_label_map.get(final_risk, final_risk)
@@ -3642,8 +3718,9 @@ quick_card = (
     f"Decision: {decision_label}\n"
     f"Adjusted WBGT: {wbgt_disp}\n"
     f"HSP: {hsp_value_disp}\n"
+    + (hsp_precaution + "\n" if hsp_precaution else "") +
     f"Wet Bulb: {wet_bulb_quick}\n"
-    f"Assessment Time: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+    f"Assessment Time: {ss.get('assessment_local_ts', 'Not recorded')}\n"
     f"{'-'*42}\n"
     f"Supervisor Guidance\n" + "\n".join(supervisor_guidance_lines) +
     "\n\nFollow site HSE policy / SOP for WBGT- or TWL-based controls. Use HSP as an additional cooling-margin indicator."
@@ -3656,18 +3733,18 @@ quick_card_html_lines = [
     f"<div style='font-size:1.05rem;font-weight:800;'>{status_icon} <b>Current Status:</b> {status_label}</div>",
     f"<div style='font-size:1.05rem;font-weight:800;'><b>Decision:</b> {decision_label}</div>",
     f"<div><b>Adjusted WBGT:</b> {wbgt_disp} &nbsp;|&nbsp; <b>HSP:</b> {hsp_value_disp} &nbsp;|&nbsp; <b>Wet Bulb:</b> {wet_bulb_quick}</div>",
-    f"<div><b>Assessment Time:</b> {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>",
+    f"<div><b>Assessment Time:</b> {ss.get('assessment_local_ts', 'Not recorded')}</div>",
     "<div style='margin-top:0.8rem;font-weight:700;'>Supervisor Guidance</div>",
 ]
+if hsp_precaution:
+    quick_card_html_lines.insert(-1, hsp_precaution_html)
 for section, lines in [("Hydration", hydration_lines), ("Work-Rest", workrest_lines), ("Cooling", cooling_lines), ("Worker Monitoring", monitoring_lines)]:
     quick_card_html_lines.append(f"<div style='margin-top:0.35rem;'><b>{section}:</b></div>")
     quick_card_html_lines.append("<ul style='margin-top:0.15rem;'>" + "".join([f"<li>{x}</li>" for x in lines if str(x).strip()]) + "</ul>")
 quick_card_html_lines.append("<div style='margin-top:0.65rem;font-size:0.90rem;font-weight:700;'>Follow site HSE policy / SOP for WBGT- or TWL-based controls. Use HSP as an additional cooling-margin indicator.</div>")
 
-st.markdown(
-    "<div class='quick-card' style='background:#dfeaf6;border-radius:10px;padding:14px 18px;color:#0b2239;'>" + "".join(quick_card_html_lines) + "</div>",
-    unsafe_allow_html=True,
-)
+with st.expander("Supervisor snapshot — printable detail", expanded=False):
+    st.markdown("<div class='quick-card' style='background:#dfeaf6;border-radius:10px;padding:14px 18px;color:#0b2239;'>" + "".join(quick_card_html_lines) + "</div>", unsafe_allow_html=True)
 st.download_button(
     label="⬇ Download Quick Card",
     data=quick_card,
@@ -3679,7 +3756,7 @@ st.download_button(
 # -----------------------------
 # Consolidated risk summary (mobile-safe, theme-neutral)
 # -----------------------------
-st.markdown("### 🧾 Risk Summary (Context-Relevant Significance)")
+
 
 def _risk_box(level: str, body_md: str):
     """Theme-aware summary box that stays readable in dark/light mode (desktop + mobile)."""
@@ -3695,35 +3772,36 @@ _title = f"**{public_label}**"
 _metrics = f"- **Adjusted WBGT:** {wbgt_disp}\n- **HSP:** {hsp_value_disp}"
 _note = f"- {summary_line}" if summary_line else ""
 
-_risk_box(_level, f"{_title}\n\n{_metrics}\n{_note}")
+
 
 # -----------------------------
 # Risk snapshot numbers AFTER actions + summary
 # -----------------------------
 st.markdown("<div class='hart-action-heading slate'>TECHNICAL / SUPPORTING DETAILS</div>", unsafe_allow_html=True)
-st.markdown("### 🔢 Heat-Stress Snapshot Numbers")
-st.markdown(
-f"""
-<div class="kpi-grid">
+with st.expander("Numerical assessment details", expanded=False):
+    st.markdown(
+    f"""
+    <div class="kpi-grid">
 
-  <div class="kpi-card" style="border-left:7px solid {h_color};">
-    <div class="kpi-label">Heat-Strain Profile (HSP)</div>
-    <div class="kpi-value">{hsp_value_disp}</div>
-    <div class="kpi-sub"><b>{hsp_sub}</b></div>
-    <div class="kpi-foot">{hsp_foot}</div>
-  </div>
+      <div class="kpi-card" style="border-left:7px solid {h_color};">
+        <div class="kpi-label">Heat-Strain Profile (HSP)</div>
+        <div class="kpi-value">{hsp_value_disp}</div>
+        <div class="kpi-sub"><b>{hsp_sub}</b></div>
+        {hsp_precaution_html}
+        <div class="kpi-foot">{hsp_foot}</div>
+      </div>
 
-  <div class="kpi-card" style="border-left:7px solid {band_color};">
-    <div class="kpi-label">Adjusted WBGT (Guideline)</div>
-    <div class="kpi-value">{wbgt_disp}</div>
-    <div class="kpi-sub">{icon} <b>{wbgt_policy_display}</b></div>
-    <div class="kpi-foot">{wbgt_policy_msg}<br>Worksite additional factors applied: <b>{pen_disp}</b></div>
-  </div>
+      <div class="kpi-card" style="border-left:7px solid {band_color};">
+        <div class="kpi-label">Adjusted WBGT (Guideline)</div>
+        <div class="kpi-value">{wbgt_disp}</div>
+        <div class="kpi-sub">{icon} <b>{wbgt_policy_display}</b></div>
+        <div class="kpi-foot">{wbgt_policy_msg}<br>Worksite additional factors applied: <b>{pen_disp}</b></div>
+      </div>
 
-</div>
-""",
-unsafe_allow_html=True
-)
+    </div>
+    """,
+    unsafe_allow_html=True
+    )
 
 with st.expander("💧 View Wet-Bulb / Evaporation Details", expanded=False):
     st.write(f"**Estimated psychrometric wet-bulb from DB/RH (not wind-adjusted):** {wb_disp}")
@@ -3768,24 +3846,24 @@ if (mwl_env is not None) and (mwl_op is not None):
         st.markdown(
             f"""
             <div class="ecce-detail-box">
-              <p><b>Operational cooling capacity used for HSP (ECCE):</b> {mwl_op:.0f} W/m² &nbsp;|&nbsp; <b>Environmental ECCE before operational constraints:</b> {mwl_env:.0f} W/m² &nbsp;|&nbsp; <b>Cooling capacity used in the HSP ratio:</b> {_denom_disp:.0f} W/m²</p>
-              <p><b>What ECCE means:</b> ECCE is HART's modeled <i>Estimated Cooling Capacity of the Environment</i> — an estimate of the environment's capacity to accept body heat through the available cooling pathways. It is not a physiological measurement.</p>
-              <p><b>Technical diagnostics:</b> raw ECCE {_raw_disp:.0f} W/m²; smooth environmental ceiling {_cap_disp:.0f} W/m². The lower applicable value is used in the HSP calculation.</p>
-              <p><b>Workload adjustment:</b> HSP applies the selected workload adjustment factor ({float(ss.get('hsp_met_multiplier', 1.0)):.2f}). This represents the effect of task intensity on heat production relative to available cooling capacity.</p>
-              <p><b>Why the ratio has a denominator:</b> the denominator is simply the modeled cooling capacity used for the HSP comparison. A smaller available cooling capacity, for the same heat load, produces a higher HSP.</p>
-              <p><b>Interpretation:</b> WBGT indicates environmental heat-stress severity; ECCE indicates estimated cooling capacity; HSP indicates heat load relative to available cooling capacity.</p>
-              <p><b>Use:</b> Follow site HSE policy/SOP for WBGT- or TWL-based controls. HSP is an additional cooling-margin indicator. ECCE is modeled decision support, not an instrument measurement. Source: {mwl_source}.</p>
+              <p class="ecce-topic" style="--ecce-ink:#164e83"><b>Operational cooling capacity used for HSP (ECCE):</b> {mwl_op:.0f} W/m² &nbsp;|&nbsp; <b>Environmental ECCE before operational constraints:</b> {mwl_env:.0f} W/m² &nbsp;|&nbsp; <b>Cooling capacity used in the HSP ratio:</b> {_denom_disp:.0f} W/m²</p>
+              <p class="ecce-topic" style="--ecce-ink:#164e83"><b>What ECCE means:</b> ECCE is HART's modeled <i>Estimated Cooling Capacity of the Environment</i> — an estimate of the environment's capacity to accept body heat through the available cooling pathways. It is not a physiological measurement.</p>
+              <p class="ecce-topic" style="--ecce-ink:#475569"><b>Technical diagnostics:</b> raw ECCE {_raw_disp:.0f} W/m²; smooth environmental ceiling {_cap_disp:.0f} W/m². The lower applicable value is used in the HSP calculation.</p>
+              <p class="ecce-topic" style="--ecce-ink:#475569"><b>Workload adjustment:</b> HSP applies the selected workload adjustment factor ({float(ss.get('hsp_met_multiplier', 1.0)):.2f}). This represents the effect of task intensity on heat production relative to available cooling capacity.</p>
+              <p class="ecce-topic" style="--ecce-ink:#475569"><b>Why the ratio has a denominator:</b> the denominator is simply the modeled cooling capacity used for the HSP comparison. A smaller available cooling capacity, for the same heat load, produces a higher HSP.</p>
+              <p class="ecce-topic" style="--ecce-ink:#17665c"><b>Interpretation:</b> WBGT indicates environmental heat-stress severity; ECCE indicates estimated cooling capacity; HSP indicates heat load relative to available cooling capacity.</p>
+              <p class="ecce-topic" style="--ecce-ink:#a61b1b"><b>Use:</b> Follow site HSE policy/SOP for WBGT- or TWL-based controls. HSP is an additional cooling-margin indicator. ECCE is modeled decision support, not an instrument measurement. Source: {mwl_source}.</p>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-with st.expander("🧪 HSP Validation Table — Developer Check", expanded=False):
+with st.expander("🧪 HSP Computational Reference Table — Developer Check", expanded=False):
     st.caption(
         "Internal consistency check for HSP smoothness. Fixed test condition: GT = DB + 3°C, wind = 1.0 m/s. "
         "Additional-factor logic is unchanged; PPE is applied after environmental cooling capacity is estimated."
     )
-    _val_rh = st.selectbox("Validation RH (%)", [50, 60, 65, 70, 75], index=1, key="hsp_validation_rh")
+    _val_rh = st.selectbox("Reference RH (%)", [50, 60, 65, 70, 75], index=1, key="hsp_validation_rh")
     _val_df = build_hsp_validation_table(rh_values=(_val_rh,), db_min=30, db_max=40, ppe_values=(0.0, 1.0, 2.0))
     st.dataframe(_val_df, use_container_width=True, hide_index=True)
     st.caption("Review ΔHSP / +1°C to detect unwanted cliffs. Target behavior is progressive, not stepwise.")
@@ -3861,7 +3939,7 @@ if (
     current_save_id != ss.get("last_saved_id", -1)
     and ss.get("wbgt_eff_c") is not None
 ):
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ts = ss.get("last_compute_ts", datetime.now(timezone.utc).isoformat(timespec="seconds"))
     place = ss.get("place_label", "")
 
     # Inputs (stored internally as metric)
